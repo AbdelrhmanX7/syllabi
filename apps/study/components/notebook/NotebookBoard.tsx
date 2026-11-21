@@ -20,6 +20,7 @@ import {
   ArrowLeft,
   CloudOff,
   CloudUpload,
+  DraftingCompass,
   EyeOff,
   FileText,
   NotebookPen,
@@ -32,6 +33,7 @@ import dynamic from 'next/dynamic';
 import { addToast } from '@repo/ui';
 
 import { ClaudeFeedback } from '@/components/notebook/ClaudeFeedback';
+import { ProtractorOverlay } from '@/components/notebook/ProtractorOverlay';
 import { RulerOverlay } from '@/components/notebook/RulerOverlay';
 import { StudyBuddy } from '@/features/buddy/StudyBuddy';
 import { isTauri } from '@/lib/platform/runtime';
@@ -322,6 +324,7 @@ export function NotebookBoard({
   const [forceSheet, setForceSheet] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [rulerOn, setRulerOn] = useState(false);
+  const [protractorOn, setProtractorOn] = useState(false);
   // Ruler presets (Claude or the student saved them for a board page): the editor's live viewport lets the ruler
   // pin its 0 end to a paper position; `viewportTick` re-renders the overlay when it moves.
   const viewportRef = useRef<(() => EditorViewport | null) | null>(null);
@@ -362,7 +365,18 @@ export function NotebookBoard({
     });
   }, []);
   // Filled by the ruler overlay, read by the editor to straighten a stroke drawn along its edge.
-  const rulerEdgesRef = useRef<RulerEdgesRef['current']>(null) as RulerEdgesRef;
+  // Each tool fills its own slot; the editor reads both, so closing one never stops the other from snapping.
+  const rulerOnlyEdgesRef = useRef<RulerEdgesRef['current']>(null) as RulerEdgesRef;
+  const protractorEdgesRef = useRef<RulerEdgesRef['current']>(null) as RulerEdgesRef;
+  const rulerEdgesRef = useRef<RulerEdgesRef['current']>(() => {
+    const ruler = rulerOnlyEdgesRef.current?.() ?? null;
+    const protractor = protractorEdgesRef.current?.() ?? null;
+
+    if (!ruler) return protractor;
+    if (!protractor) return ruler;
+
+    return [...ruler, ...protractor];
+  }) as RulerEdgesRef;
   const [opened, setOpened] = useState<{ pageId: string; source: OpenNotebookSource } | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [sync, setSync] = useState<SyncState>({ kind: 'idle' });
@@ -974,7 +988,7 @@ export function NotebookBoard({
       {!focusMode && overlay}
       {rulerOn && !readOnly && (
         <RulerOverlay
-          edgesRef={rulerEdgesRef}
+          edgesRef={rulerOnlyEdgesRef}
           pageNo={rulerPageNo}
           preset={rulerPreset}
           root={boardRoot}
@@ -985,6 +999,9 @@ export function NotebookBoard({
           onClose={() => setRulerOn(false)}
           onSavePreset={(preset) => putRulerPreset.mutate({ page: rulerPageNo, preset })}
         />
+      )}
+      {protractorOn && !readOnly && (
+        <ProtractorOverlay edgesRef={protractorEdgesRef} root={boardRoot} onClose={() => setProtractorOn(false)} />
       )}
       <div
         ref={topEndClusterRef}
@@ -1050,6 +1067,18 @@ export function NotebookBoard({
           >
             <Ruler className={`h-3.5 w-3.5 ${rulerOn ? 'text-st-accent' : 'text-st-fg'}`} />{' '}
             <span data-chip-label>Ruler</span>
+          </ActionButton>
+        )}
+        {!readOnly && (
+          <ActionButton
+            aria-pressed={protractorOn}
+            className={`${BOARD_CHIP_OVERRIDE} ${protractorOn ? '!bg-st-accent-soft' : ''}`}
+            title='Protractor: measure angles and bearings; pen strokes along its edge or arm go straight'
+            variant='secondary'
+            onClick={() => setProtractorOn((on) => !on)}
+          >
+            <DraftingCompass className={`h-3.5 w-3.5 ${protractorOn ? 'text-st-accent' : 'text-st-fg'}`} />{' '}
+            <span data-chip-label>Protractor</span>
           </ActionButton>
         )}
         {!readOnly && (

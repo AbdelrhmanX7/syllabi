@@ -1,5 +1,5 @@
 import type { EditorViewport, RulerEdgesRef } from '@repo/whiteboard-react';
-import type { Pt, RulerPose } from '@/lib/ruler/geometry';
+import type { RulerPose } from '@/lib/ruler/geometry';
 import { formatGround, formatScale, groundPerPaperMm, niceStep, paperToRoot, rootToPaper } from '@/lib/ruler/preset';
 import type { GroundUnit, RulerPreset } from '@/lib/ruler/preset';
 
@@ -17,16 +17,8 @@ import {
   saveRulerPrefs,
   useRulerPrefs,
 } from '@/lib/ruler/calibration';
-import {
-  angleBetween,
-  clampCentre,
-  displayAngle,
-  hitsRuler,
-  longEdges,
-  midpoint,
-  snapAngle,
-  toLocal,
-} from '@/lib/ruler/geometry';
+import { clampCentre, displayAngle, hitsRuler, longEdges } from '@/lib/ruler/geometry';
+import { useFingerPose } from '@/lib/ruler/useFingerPose';
 
 const THICKNESS_MM = 34;
 const MAX_LENGTH_MM = 300;
@@ -36,11 +28,6 @@ const MIN_PAGE_LENGTH_MM = 20;
 /** How far (screen px) from a ruler side a pen stroke still snaps to it. */
 const PEN_SNAP_PX = 14;
 const CARD_HEIGHT_MM = 53.98;
-
-interface Base {
-  pose: RulerPose;
-  points: Pt[];
-}
 
 /**
  * The on-screen ruler. By default («Page») the ticks follow the PAGE: 1 mm of paper at the board's viewport
@@ -216,138 +203,17 @@ export function RulerOverlay({
     };
   }, [root, edgesRef]);
 
-  // Finger gestures (touch only; pen and mouse are never taken).
-  useEffect(() => {
-    if (!root) return undefined;
-
-    const claimed = new Map<number, Pt>();
-    const touchIds = new Set<number>();
-    let base: Base | null = null;
-    let startAngle = 0;
-
-    const local = (e: { clientX: number; clientY: number }): Pt => {
-      const rect = root.getBoundingClientRect();
-
-      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
-    };
-    const rebase = () => {
-      if (poseRef.current) base = { pose: poseRef.current, points: [...claimed.values()] };
-
-      const [a, b] = base?.points ?? [];
-
-      startAngle = a && b ? angleBetween(a, b) : 0;
-    };
-    const apply = () => {
-      if (!base) return;
-
-      const pts = [...claimed.values()];
-      const [p0, p1] = pts;
-      const [b0, b1] = base.points;
-
-      if (!p0 || !b0) return;
-
-      let next: RulerPose;
-
-      if (p1 && b1) {
-        const delta = angleBetween(p0, p1) - startAngle;
-        const mid = midpoint(p0, p1);
-        const baseMid = midpoint(b0, b1);
-        const r = (delta * Math.PI) / 180;
-        const vx = base.pose.cx - baseMid.x;
-        const vy = base.pose.cy - baseMid.y;
-
-        next = {
-          cx: mid.x + vx * Math.cos(r) - vy * Math.sin(r),
-          cy: mid.y + vx * Math.sin(r) + vy * Math.cos(r),
-          angle: snapAngle(base.pose.angle + delta),
-        };
-      } else {
-        next = { ...base.pose, cx: base.pose.cx + p0.x - b0.x, cy: base.pose.cy + p0.y - b0.y };
-      }
-
-      const rect = root.getBoundingClientRect();
-
-      // A dragged ruler is free: it no longer follows the page.
+  // Finger gestures (touch only; pen and mouse are never taken). A dragged ruler is free: it no longer follows the page.
+  useFingerPose({
+    root,
+    poseRef,
+    hits: (p) => !!poseRef.current && hitsRuler(poseRef.current, geo.current.length, geo.current.thickness, p, 6),
+    blocked: () => calibratingRef.current,
+    onPose: (next) => {
       pinnedRef.current = null;
-      update(clampCentre(next, rect.width, rect.height));
-    };
-    const take = (e: Event) => {
-      e.stopImmediatePropagation();
-    };
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.pointerType !== 'touch' || calibratingRef.current || !poseRef.current) return;
-      if ((e.target as Element | null)?.closest?.('[data-ruler-control]')) return;
-
-      const p = local(e);
-
-      if (claimed.size === 0) {
-        if (!hitsRuler(poseRef.current, geo.current.length, geo.current.thickness, p, 6)) return;
-      } else if (claimed.size >= 2) {
-        take(e);
-
-        return;
-      }
-
-      claimed.set(e.pointerId, p);
-      rebase();
-      take(e);
-    };
-    const onPointerMove = (e: PointerEvent) => {
-      if (!claimed.has(e.pointerId)) return;
-
-      claimed.set(e.pointerId, local(e));
-      apply();
-      take(e);
-    };
-    const onPointerEnd = (e: PointerEvent) => {
-      if (!claimed.has(e.pointerId)) return;
-
-      claimed.delete(e.pointerId);
-      rebase();
-      take(e);
-    };
-    const onTouchStart = (e: TouchEvent) => {
-      // `pointerdown` runs first: a contact it claimed (or swallowed as a third finger) is ours here too.
-      if (claimed.size === 0) return;
-
-      for (const t of Array.from(e.changedTouches)) touchIds.add(t.identifier);
-
-      e.preventDefault();
-      take(e);
-    };
-    const onTouchOther = (e: TouchEvent) => {
-      const mine = Array.from(e.changedTouches).some((t) => touchIds.has(t.identifier));
-
-      if (!mine) return;
-
-      if (e.type !== 'touchmove') for (const t of Array.from(e.changedTouches)) touchIds.delete(t.identifier);
-
-      if (e.cancelable) e.preventDefault();
-
-      take(e);
-    };
-    const opts = { capture: true, passive: false } as const;
-
-    root.addEventListener('pointerdown', onPointerDown, opts);
-    root.addEventListener('pointermove', onPointerMove, opts);
-    root.addEventListener('pointerup', onPointerEnd, opts);
-    root.addEventListener('pointercancel', onPointerEnd, opts);
-    root.addEventListener('touchstart', onTouchStart, opts);
-    root.addEventListener('touchmove', onTouchOther, opts);
-    root.addEventListener('touchend', onTouchOther, opts);
-    root.addEventListener('touchcancel', onTouchOther, opts);
-
-    return () => {
-      root.removeEventListener('pointerdown', onPointerDown, opts);
-      root.removeEventListener('pointermove', onPointerMove, opts);
-      root.removeEventListener('pointerup', onPointerEnd, opts);
-      root.removeEventListener('pointercancel', onPointerEnd, opts);
-      root.removeEventListener('touchstart', onTouchStart, opts);
-      root.removeEventListener('touchmove', onTouchOther, opts);
-      root.removeEventListener('touchend', onTouchOther, opts);
-      root.removeEventListener('touchcancel', onTouchOther, opts);
-    };
-  }, [root, update]);
+      update(next);
+    },
+  });
 
   // Page mode: a finger on the right-end handle stretches the tick spacing to fit the map's own scale bar.
   // The 0 end stays where it is (the length effect above slides the centre). Never the pen.
