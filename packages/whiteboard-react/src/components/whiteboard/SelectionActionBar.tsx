@@ -210,6 +210,12 @@ export function SelectionActionBar({
     [],
   );
 
+  // The bar's own size places it, so it must not depend on where it is placed: `width: max-content`
+  // (capped by max-width) keeps its rows from wrapping differently at each spot. Before that, a
+  // selection near an edge could re-measure → move → re-wrap forever and crash the board.
+  // A short cap on re-measures per frame stays as a safety net.
+  const remeasuresRef = useRef(0);
+
   useLayoutEffect(() => {
     const element = barRef.current;
 
@@ -217,7 +223,11 @@ export function SelectionActionBar({
 
     const next = { width: element.offsetWidth, height: element.offsetHeight };
 
-    setSize((current) => (current.width === next.width && current.height === next.height ? current : next));
+    if (next.width === size.width && next.height === size.height) return;
+    if (remeasuresRef.current >= 3) return;
+    if (remeasuresRef.current === 0) requestAnimationFrame(() => (remeasuresRef.current = 0));
+    remeasuresRef.current += 1;
+    setSize(next);
   });
 
   const labeled = variant === 'labeled';
@@ -240,7 +250,7 @@ export function SelectionActionBar({
         data-variant='labeled'
         dir={dir}
         role='toolbar'
-        style={{ left: spot.left, top: spot.top, touchAction: 'none' }}
+        style={{ left: spot.left, top: spot.top, width: 'max-content', touchAction: 'none' }}
         onContextMenu={(event) => event.preventDefault()}
         onPointerDown={stop}
         onPointerMove={stop}
@@ -420,7 +430,7 @@ export function SelectionActionBar({
       data-testid='wb-selection-bar'
       dir={dir}
       role='toolbar'
-      style={{ left: spot.left, top: spot.top, touchAction: 'none' }}
+      style={{ left: spot.left, top: spot.top, width: 'max-content', touchAction: 'none' }}
       onContextMenu={(event) => event.preventDefault()}
       onPointerDown={stop}
       onPointerMove={stop}
