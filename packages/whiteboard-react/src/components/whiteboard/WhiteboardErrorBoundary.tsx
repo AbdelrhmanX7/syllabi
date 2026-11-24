@@ -55,6 +55,26 @@ export class WhiteboardErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
+    // A caught error never reaches window 'error' listeners on its own, so the host's crash
+    // reporter (the Study app's perf collector) would never hear about it. Re-announce it there.
+    try {
+      if (typeof window !== 'undefined' && typeof ErrorEvent === 'function') {
+        // Name the components that broke (the stack itself is minified in a release build).
+        const where = (info?.componentStack ?? '')
+          .split('\n')
+          .map((line) => line.trim().replace(/^at\s+/, '').split(/[\s@(]/)[0])
+          .filter(Boolean)
+          .slice(0, 6)
+          .join(' < ');
+        const report = new Error(`[board] ${error?.message ?? String(error)}${where ? ` @ ${where}` : ''}`);
+
+        report.name = error?.name ?? 'Error';
+        if (error?.stack) report.stack = error.stack;
+        window.dispatchEvent(new ErrorEvent('error', { error: report, message: report.message }));
+      }
+    } catch {
+      // Reporting is best-effort.
+    }
     try {
       this.props.onError?.(error, info);
     } catch {

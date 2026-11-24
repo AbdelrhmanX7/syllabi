@@ -115,3 +115,51 @@ test('renders the default fallback when no custom fallback is provided', async (
     root.unmount();
   });
 });
+
+test('re-announces a caught error on window so the app crash reporter records it', async () => {
+  const { WhiteboardErrorBoundary } = await import('./WhiteboardErrorBoundary');
+  const { createRoot } = await import('react-dom/client');
+  const { act } = await import('react');
+  const win = (globalThis as unknown as { window: Window & typeof globalThis }).window;
+  const g = globalThis as unknown as { ErrorEvent?: unknown };
+  const hadErrorEvent = 'ErrorEvent' in g;
+  const previous = g.ErrorEvent;
+
+  g.ErrorEvent = win.ErrorEvent;
+
+  const reported: string[] = [];
+  const onError = (event: ErrorEvent) => {
+    event.preventDefault();
+    reported.push(String((event.error as Error | undefined)?.message ?? event.message));
+  };
+
+  win.addEventListener('error', onError);
+
+  const container = document.createElement('div');
+
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const originalConsoleError = console.error;
+
+  console.error = () => {};
+
+  try {
+    await act(async () => {
+      root.render(React.createElement(WhiteboardErrorBoundary, null, React.createElement(Boom)));
+    });
+  } finally {
+    console.error = originalConsoleError;
+    win.removeEventListener('error', onError);
+    if (hadErrorEvent) g.ErrorEvent = previous;
+    else delete g.ErrorEvent;
+  }
+
+  const ours = reported.filter((message) => message.startsWith('[board] boom'));
+
+  assert.equal(ours.length, 1, `expected one board report, got ${JSON.stringify(reported)}`);
+  assert.match(ours[0]!, /@ Boom/);
+
+  await act(async () => {
+    root.unmount();
+  });
+});
