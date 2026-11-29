@@ -21,6 +21,7 @@ import { getLibraryDoc, getPage, listPages, patchPage } from '@/lib/api/endpoint
 import { PAGE_DESCRIBED_EVENT, rememberPdfName } from '@/lib/notebooks/auto-describe';
 import { notebookBackTarget } from '@/lib/notebooks/back';
 import { retitleForPdf } from '@/lib/notebooks/note-title';
+import { isItemPdfPage, useItemPdfSeed } from '@/lib/notebooks/item-pdf-seed';
 import { readCachedPage, rememberPages } from '@/lib/notebooks/pages-cache';
 import { isLocalPageId, pageRedirect } from '@/lib/offline/local-pages';
 import { useStudyBoardAi } from '@/features/tutor';
@@ -63,6 +64,8 @@ export default function NotebookPage() {
     pageTitle: page?.title ?? '',
     lecture,
   });
+  // A PDF page (a Canvas or generated file) starts from its file, as on the file's own screen.
+  const itemPdf = useItemPdfSeed(sharedWithMe ? null : page);
   const [missing, setMissing] = useState(false);
   // Notebook details sheet (`&details=1` opens it, e.g. from a link).
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -269,9 +272,10 @@ export default function NotebookPage() {
           pageId={page.id}
           pendingImage={inboxImage}
           pendingPdf={inboxPdf}
-          restorePdfAsset={libraryId ? restoreFromLibrary : undefined}
-          // A lecture note starts on lined paper (only a brand-new page is seeded).
-          seed={lecture ? lectureNoteSeed(page.id, page.title) : undefined}
+          restorePdfAsset={libraryId ? restoreFromLibrary : itemPdf.restore}
+          // A lecture note starts on lined paper; a PDF page starts from its file (only a brand-new page is seeded).
+          seed={isItemPdfPage(page) ? itemPdf.seed : lecture ? lectureNoteSeed(page.id, page.title) : undefined}
+          seedProgress={itemPdf.progress}
           title={page.title}
           topRight={
             <div className='flex items-center gap-2'>
