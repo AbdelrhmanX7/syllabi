@@ -26,6 +26,28 @@ export interface OpenNotebookOptions {
 
 export type OpenNotebookSource = 'local' | 'remote' | 'seed' | 'blank';
 
+/** A saved Fabric scene with no objects (opened, never drawn on) holds no ink. */
+function sceneHasInk(canvasJSON: string | undefined): boolean {
+  if (!canvasJSON?.trim()) return false;
+  try {
+    const scene = JSON.parse(canvasJSON) as { objects?: unknown[] };
+
+    return !Array.isArray(scene.objects) || scene.objects.length > 0;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * No ink and no PDF/image pages: what a PDF page holds when its PDF never loaded (an older build saved
+ * blank paper when the download or render failed). Such a page is seeded again instead of opening empty.
+ */
+export function isUntouchedBlank(doc: WhiteboardDocument | null): boolean {
+  if (!doc || !Array.isArray(doc.pages)) return true;
+
+  return doc.pages.every((page) => !sceneHasInk(page.canvasJSON) && !page.pdfAssetId && !page.pdfImageUrl);
+}
+
 /** `GET content` of a page that was never committed answers `{ url: null, version: 0 }` — an empty page. */
 async function readRemoteContent(pageId: string): Promise<PageContentRef | null> {
   try {
@@ -49,9 +71,32 @@ export async function openNotebookDocument({ pageId, title, storage, seed }: Ope
   source: OpenNotebookSource;
   remoteVersion: number | null;
 }> {
+  const remoteAtOpen = isLocalPageId(pageId) ? null : await readRemoteContent(pageId);
+  const opened = await openNotebookDocumentOnce({ pageId, title, storage, seed }, remoteAtOpen);
+
+  if (!seed || opened.source === 'seed') return opened;
+  // A PDF page that opened as empty paper (its PDF never loaded before): build it from the file now.
+  const current = await storage.loadWhiteboard(pageId).catch(() => null);
+
+  if (!isUntouchedBlank(current)) return opened;
+  const seeded = await seed();
+
+  if (!seeded) return opened;
+  const doc = withPaperSpacingDefaults(seeded, readPaperSpacingDefaults());
+
+  await storage.saveWhiteboard({ ...doc, id: pageId, title: doc.title || title });
+  // Built on the server's current version and sent right away (it replaces the blank copy there too).
+  writeSyncedVersion(pageId, remoteAtOpen?.version ?? opened.remoteVersion ?? 0, true);
+
+  return { source: 'seed', remoteVersion: opened.remoteVersion };
+}
+
+async function openNotebookDocumentOnce(
+  { pageId, title, storage, seed }: OpenNotebookOptions,
+  remoteAtOpen: PageContentRef | null,
+): Promise<{ source: OpenNotebookSource; remoteVersion: number | null }> {
   const local = await storage.loadWhiteboard(pageId).catch(() => null);
-  // A note made offline (`local-…`) has no server copy yet: the device is all there is.
-  const remote = isLocalPageId(pageId) ? null : await readRemoteContent(pageId);
+  const remote = remoteAtOpen;
   let synced = readSyncedVersion(pageId);
 
   // The unsent mark is set the moment the board saves on the device (leaving the page saves it too), so
@@ -89,7 +134,8 @@ export async function openNotebookDocument({ pageId, title, storage, seed }: Ope
     return { source: 'local', remoteVersion: remote?.version ?? null };
   }
 
-  const seeded = seed ? await seed().catch(() => null) : null;
+  // A failed PDF download/render is an error the board shows with Retry, never a blank page saved over it.
+  const seeded = seed ? await seed() : null;
   // A new page starts on the paper spacing set in Settings → Notebook paper.
   const doc = withPaperSpacingDefaults(
     seeded ?? createBlankWhiteboardDocument({ id: pageId, title, backgroundType: 'blank' }),

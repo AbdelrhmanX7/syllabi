@@ -9,7 +9,7 @@ import { normalizeWhiteboardDocument } from '@repo/whiteboard-core';
 import { emptyBoard } from './live';
 import { diffDocs, ensureDocIds, mergeDocs } from './live-merge';
 import { readSyncedVersion, writeSyncedVersion } from './pages-cache';
-import { openNotebookDocument } from './sync';
+import { isUntouchedBlank, openNotebookDocument } from './sync';
 
 import { getPageContent } from '@/lib/api/endpoints';
 import { studyApiError } from '@/lib/api/errors';
@@ -140,6 +140,16 @@ export async function openLiveNotebook(options: OpenNotebookOptions): Promise<{ 
 
     doc = ensureDocIds((created ?? emptyBoard(pageId)) as unknown as BoardDoc);
     source = opened.source;
+  }
+
+  // A PDF page that opened as empty paper (its PDF never loaded before): build it from the file now.
+  if (options.seed && source !== 'seed' && isUntouchedBlank(doc as unknown as WhiteboardDocument)) {
+    const seeded = await options.seed();
+
+    if (seeded) {
+      doc = ensureDocIds({ ...seeded, id: pageId, title: seeded.title || title } as unknown as BoardDoc);
+      source = 'seed';
+    }
   }
 
   const base: LiveBase = { version: latest.version, doc: latest.doc ?? emptyBoard(pageId) };
