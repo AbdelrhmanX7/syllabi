@@ -160,7 +160,7 @@ export type { PerfSpanRecorder } from './components/whiteboard/utils/perfSpan';
 export * from './components/whiteboard/ai';
 // Paper spacing (mm ↔ board units, presets) for hosts that offer `allowPaperSpacing`.
 export { BOARD_PX_PER_MM, resolveDefaultPaperSpacingMm, SHEET_WIDTH_MM } from './components/whiteboard/utils/paperSpacing';
-export type { EditorViewport, RulerEdge, RulerEdgesRef } from './components/whiteboard/brushes/rulerSnap';
+export type { EditorViewport, RulerCircleEdge, RulerEdge, RulerEdgesRef, RulerLineEdge } from './components/whiteboard/brushes/rulerSnap';
 // «Auto colour»: auto-colour handwriting — the recognizer / cloud-classifier contract hosts implement.
 export * from './components/whiteboard/autoColor';
 export { inkClassLabel } from './components/whiteboard/autoColor/labels';

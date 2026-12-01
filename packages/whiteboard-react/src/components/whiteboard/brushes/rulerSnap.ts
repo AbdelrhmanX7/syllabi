@@ -1,4 +1,4 @@
-import { Point, Polyline } from 'fabric';
+import { Point, Polygon, Polyline } from 'fabric';
 
 import type { TEvent } from 'fabric';
 
@@ -11,13 +11,28 @@ import { applySnappedShapeControls, createSnappedBrushObject, SNAPPED_SHAPE_PROP
  * `clientX/Y`. `snapPx` is how far from the edge (screen px) a stroke may stray and still count as drawn
  * along it.
  */
-export interface RulerEdge {
+export interface RulerLineEdge {
+  kind?: 'line';
   x1: number;
   y1: number;
   x2: number;
   y2: number;
   snapPx: number;
 }
+
+/**
+ * An on-screen circle guide (the host's drawing compass), in CLIENT px: a stroke that stays within `snapPx`
+ * of it commits as a clean arc of that circle (or the whole circle once it goes most of the way round).
+ */
+export interface RulerCircleEdge {
+  kind: 'circle';
+  cx: number;
+  cy: number;
+  r: number;
+  snapPx: number;
+}
+
+export type RulerEdge = RulerLineEdge | RulerCircleEdge;
 
 /** The host publishes the live edges here (a ruler has two long sides); null/empty = no ruler on screen. */
 /** What the host needs to map paper positions onto the screen (the editor's `viewportRef`). */
@@ -42,6 +57,78 @@ interface SceneEdge {
   b: { x: number; y: number };
   length: number;
   tolerance: number;
+}
+
+interface SceneCircle {
+  c: { x: number; y: number };
+  r: number;
+  tolerance: number;
+}
+
+/** A stroke that sweeps at least this much of a turn commits as the whole circle. */
+const FULL_TURN_FRACTION = 0.92;
+
+/**
+ * Pure: the points of the arc a stroke (scene px) traces along a circle guide, in the stroke's own
+ * direction; the whole circle (closed) once it sweeps most of a turn. Null when the stroke leaves the
+ * circle, is too short, or the circle is degenerate.
+ */
+export function snapStrokeToCircle(
+  points: ReadonlyArray<{ x: number; y: number }>,
+  circle: SceneCircle,
+  minLength: number,
+): { points: { x: number; y: number }[]; closed: boolean } | null {
+  const { c, r, tolerance } = circle;
+
+  if (points.length < 2 || !(r > 1)) return null;
+
+  let unwrapped = 0;
+  let prev: number | null = null;
+  let lo = 0;
+  let hi = 0;
+  let start = 0;
+
+  for (const p of points) {
+    if (Math.abs(Math.hypot(p.x - c.x, p.y - c.y) - r) > tolerance) return null;
+
+    const a = Math.atan2(p.y - c.y, p.x - c.x);
+
+    if (prev === null) {
+      start = a;
+    } else {
+      let d = a - prev;
+
+      if (d > Math.PI) d -= 2 * Math.PI;
+      if (d < -Math.PI) d += 2 * Math.PI;
+      unwrapped += d;
+    }
+
+    prev = a;
+    if (unwrapped < lo) lo = unwrapped;
+    if (unwrapped > hi) hi = unwrapped;
+  }
+
+  const span = hi - lo;
+
+  if (span * r < minLength) return null;
+
+  const closed = span >= FULL_TURN_FRACTION * 2 * Math.PI;
+  // Forward along the stroke: a clockwise stroke (screen y down = increasing angle) runs lo → hi.
+  const forward = unwrapped >= 0;
+  const from = closed ? start : start + (forward ? lo : hi);
+  const sweep = closed ? (forward ? 2 * Math.PI : -2 * Math.PI) : forward ? span : -span;
+  // About one point per 3° (and per ~6 px of arc on a big circle), never fewer than 8.
+  const steps = Math.max(8, Math.ceil(Math.max((Math.abs(sweep) * 180) / Math.PI / 3, (Math.abs(sweep) * r) / 6)));
+  const out: { x: number; y: number }[] = [];
+  const count = closed ? steps : steps + 1;
+
+  for (let i = 0; i < count; i++) {
+    const t = from + (sweep * i) / steps;
+
+    out.push({ x: c.x + Math.cos(t) * r, y: c.y + Math.sin(t) * r });
+  }
+
+  return { points: out, closed };
 }
 
 export interface RulerSnapResult {
@@ -151,41 +238,63 @@ export class RulerSnapInterceptor implements StrokeInterceptor {
     if (edges?.length) {
       const zoom = brush.canvas.getZoom() || 1;
       const sceneEdges: SceneEdge[] = [];
+      const sceneCircles: SceneCircle[] = [];
 
       for (const edge of edges) {
+        if (edge.kind === 'circle') {
+          const c = clientToScene(brush, edge.cx, edge.cy);
+          const rim = clientToScene(brush, edge.cx + edge.r, edge.cy);
+
+          if (c && rim) sceneCircles.push({ c, r: Math.hypot(rim.x - c.x, rim.y - c.y), tolerance: edge.snapPx / zoom });
+
+          continue;
+        }
+
         const a = clientToScene(brush, edge.x1, edge.y1);
         const b = clientToScene(brush, edge.x2, edge.y2);
 
         if (a && b) sceneEdges.push({ a, b, length: Math.hypot(b.x - a.x, b.y - a.y), tolerance: edge.snapPx / zoom });
       }
 
-      const snap = snapStrokeToEdges(brush.liveStrokePoints, sceneEdges, MIN_STROKE_PX / zoom);
+      const live = brush.liveStrokePoints;
+      let arc: { points: { x: number; y: number }[]; closed: boolean } | null = null;
 
-      if (snap) {
+      for (const circle of sceneCircles) {
+        arc = snapStrokeToCircle(live, circle, MIN_STROKE_PX / zoom);
+        if (arc) break;
+      }
+
+      const snap = arc ? null : snapStrokeToEdges(live, sceneEdges, MIN_STROKE_PX / zoom);
+
+      if (arc || snap) {
         const canvas = brush.canvas;
-        // A nib-swept brush (calligraphy) commits its filled outline swept along the straight edge.
+        const points = arc ? arc.points : [snap!.from, snap!.to];
+        const closed = arc?.closed ?? false;
+        // A nib-swept brush (calligraphy) commits its filled outline swept along the straight edge or arc.
         const nib = (brush as unknown as { outlinePathDataFor?: unknown }).outlinePathDataFor
           ? (brush as unknown as Parameters<typeof createSnappedBrushObject>[2])
           : null;
+        const kind = arc ? 'smooth' : 'line';
         const swept = nib
           ? createSnappedBrushObject(
-              { kind: 'line', geometry: { type: 'poly', closed: false, points: [snap.from, snap.to] } },
+              { kind, geometry: { type: 'poly', closed, points } },
               { color: String(brush.color), opacity: this.host.getOpacity() },
               nib,
             )
           : null;
-        const line = swept ?? new Polyline([snap.from, snap.to], {
+        const style = {
           stroke: String(brush.color),
           strokeWidth: brush.width,
           fill: '',
           opacity: this.host.getOpacity(),
-          strokeLineCap: 'round',
-          strokeLineJoin: 'round',
+          strokeLineCap: 'round' as const,
+          strokeLineJoin: 'round' as const,
           strokeDashArray: brush.strokeDashArray ?? undefined,
           strokeUniform: true,
-        });
+        };
+        const line = swept ?? (closed ? new Polygon(points, style) : new Polyline(points, style));
 
-        (line as unknown as Record<string, unknown>)[SNAPPED_SHAPE_PROP] = 'line';
+        (line as unknown as Record<string, unknown>)[SNAPPED_SHAPE_PROP] = kind;
         applySnappedShapeControls(line);
 
         if (canvas.contextTop) canvas.clearContext(canvas.contextTop);

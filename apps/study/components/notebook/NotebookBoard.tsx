@@ -23,6 +23,7 @@ import {
   DraftingCompass,
   EyeOff,
   FileText,
+  Gauge,
   NotebookPen,
   Palette,
   RefreshCw,
@@ -33,6 +34,7 @@ import dynamic from 'next/dynamic';
 import { addToast } from '@repo/ui';
 
 import { ClaudeFeedback } from '@/components/notebook/ClaudeFeedback';
+import { CompassOverlay } from '@/components/notebook/CompassOverlay';
 import { ProtractorOverlay } from '@/components/notebook/ProtractorOverlay';
 import { RulerOverlay } from '@/components/notebook/RulerOverlay';
 import { StudyBuddy } from '@/features/buddy/StudyBuddy';
@@ -325,6 +327,7 @@ export function NotebookBoard({
   const [focusMode, setFocusMode] = useState(false);
   const [rulerOn, setRulerOn] = useState(false);
   const [protractorOn, setProtractorOn] = useState(false);
+  const [compassOn, setCompassOn] = useState(false);
   // Ruler presets (Claude or the student saved them for a board page): the editor's live viewport lets the ruler
   // pin its 0 end to a paper position; `viewportTick` re-renders the overlay when it moves.
   const viewportRef = useRef<(() => EditorViewport | null) | null>(null);
@@ -342,7 +345,8 @@ export function NotebookBoard({
     setViewportTick((n) => n + 1);
   }, []);
 
-  rulerOnRef.current = rulerOn;
+  // The compass also sits on the paper, so it needs every viewport move too.
+  rulerOnRef.current = rulerOn || compassOn;
   const rulerPresets = useRulerPresets(pageId);
   const putRulerPreset = usePutRulerPreset(pageId);
   const rulerPageNo = (viewportRef.current?.()?.pageIndex ?? 0) + 1;
@@ -368,14 +372,15 @@ export function NotebookBoard({
   // Each tool fills its own slot; the editor reads both, so closing one never stops the other from snapping.
   const rulerOnlyEdgesRef = useRef<RulerEdgesRef['current']>(null) as RulerEdgesRef;
   const protractorEdgesRef = useRef<RulerEdgesRef['current']>(null) as RulerEdgesRef;
+  const compassEdgesRef = useRef<RulerEdgesRef['current']>(null) as RulerEdgesRef;
   const rulerEdgesRef = useRef<RulerEdgesRef['current']>(() => {
-    const ruler = rulerOnlyEdgesRef.current?.() ?? null;
-    const protractor = protractorEdgesRef.current?.() ?? null;
+    const all = [
+      ...(compassEdgesRef.current?.() ?? []),
+      ...(rulerOnlyEdgesRef.current?.() ?? []),
+      ...(protractorEdgesRef.current?.() ?? []),
+    ];
 
-    if (!ruler) return protractor;
-    if (!protractor) return ruler;
-
-    return [...ruler, ...protractor];
+    return all.length ? all : null;
   }) as RulerEdgesRef;
   const [opened, setOpened] = useState<{ pageId: string; source: OpenNotebookSource } | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
@@ -1003,6 +1008,17 @@ export function NotebookBoard({
       {protractorOn && !readOnly && (
         <ProtractorOverlay edgesRef={protractorEdgesRef} root={boardRoot} onClose={() => setProtractorOn(false)} />
       )}
+      {compassOn && !readOnly && (
+        <CompassOverlay
+          edgesRef={compassEdgesRef}
+          preset={rulerPreset}
+          root={boardRoot}
+          viewportRef={viewportRef}
+          viewportTick={viewportTick}
+          zoom={boardZoom}
+          onClose={() => setCompassOn(false)}
+        />
+      )}
       <div
         ref={topEndClusterRef}
         className={`pointer-events-none absolute right-3 top-[3.75rem] z-30 md:top-3 items-center gap-1.5 lg:gap-2 ${focusMode ? 'hidden' : 'flex'} ${boardTheme === 'dark' ? 'dark' : ''}`}
@@ -1077,8 +1093,20 @@ export function NotebookBoard({
             variant='secondary'
             onClick={() => setProtractorOn((on) => !on)}
           >
-            <DraftingCompass className={`h-3.5 w-3.5 ${protractorOn ? 'text-st-accent' : 'text-st-fg'}`} />{' '}
+            <Gauge className={`h-3.5 w-3.5 ${protractorOn ? 'text-st-accent' : 'text-st-fg'}`} />{' '}
             <span data-chip-label>Protractor</span>
+          </ActionButton>
+        )}
+        {!readOnly && (
+          <ActionButton
+            aria-pressed={compassOn}
+            className={`${BOARD_CHIP_OVERRIDE} ${compassOn ? '!bg-st-accent-soft' : ''}`}
+            title='Compass: put the needle on a point, set the width, then draw round it with the pen'
+            variant='secondary'
+            onClick={() => setCompassOn((on) => !on)}
+          >
+            <DraftingCompass className={`h-3.5 w-3.5 ${compassOn ? 'text-st-accent' : 'text-st-fg'}`} />{' '}
+            <span data-chip-label>Compass</span>
           </ActionButton>
         )}
         {!readOnly && (
