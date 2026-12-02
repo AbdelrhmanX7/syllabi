@@ -17,8 +17,9 @@ import {
 } from '@/lib/ruler/compass';
 import { paperToRoot, rootToPaper } from '@/lib/ruler/preset';
 
-/** How far (screen px) from the circle a pen stroke still snaps onto it. */
-const PEN_SNAP_PX = 16;
+/** How far (screen px) from the circle a pen stroke still snaps onto it: at least this, more on a big circle. */
+const PEN_SNAP_PX = 36;
+const PEN_SNAP_SHARE = 0.18;
 /** The first opening: 3 cm of paper. */
 const START_OPENING_MM = 30;
 const PANEL_W = 236;
@@ -122,7 +123,7 @@ export function CompassOverlay({
 
       const rect = root.getBoundingClientRect();
 
-      return [{ kind: 'circle', cx: rect.left + at.pt.x, cy: rect.top + at.pt.y, r: current.radiusMm * at.k, snapPx: PEN_SNAP_PX }];
+      return [{ kind: 'circle', cx: rect.left + at.pt.x, cy: rect.top + at.pt.y, r: current.radiusMm * at.k, snapPx: Math.max(PEN_SNAP_PX, current.radiusMm * at.k * PEN_SNAP_SHARE) }];
     };
 
     return () => {

@@ -65,3 +65,15 @@ test('straight-edge snapping still works', () => {
 
   assert.deepEqual(snap, { from: { x: 10, y: 0 }, to: { x: 120, y: 0 } });
 });
+
+test('a wobbly hand-traced arc still snaps, with a few stray samples', () => {
+  const wobbly = arcPoints(0, 120).map((p, i) => {
+    const k = i % 7 === 3 ? 1.2 : 1 + Math.sin(i) * 0.04;
+
+    return { x: circle.c.x + (p.x - circle.c.x) * k, y: circle.c.y + (p.y - circle.c.y) * k };
+  });
+  const snap = snapStrokeToCircle(wobbly, circle, 24);
+
+  assert.ok(snap);
+  assert.equal(snap.closed, false);
+});

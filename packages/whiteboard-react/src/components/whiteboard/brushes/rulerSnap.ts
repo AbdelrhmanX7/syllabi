@@ -88,9 +88,20 @@ export function snapStrokeToCircle(
   let hi = 0;
   let start = 0;
 
-  for (const p of points) {
-    if (Math.abs(Math.hypot(p.x - c.x, p.y - c.y) - r) > tolerance) return null;
+  // A hand traces a circle loosely: a few wobbly samples may stray (up to 2.5x the tolerance), as long as
+  // most of the stroke hugs the guide.
+  let off = 0;
 
+  for (const p of points) {
+    const miss = Math.abs(Math.hypot(p.x - c.x, p.y - c.y) - r);
+
+    if (miss > tolerance * 2.5) return null;
+    if (miss > tolerance) off++;
+  }
+
+  if (off > points.length * 0.2) return null;
+
+  for (const p of points) {
     const a = Math.atan2(p.y - c.y, p.x - c.x);
 
     if (prev === null) {
